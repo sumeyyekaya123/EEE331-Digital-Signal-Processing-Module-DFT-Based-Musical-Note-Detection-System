@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DFT-Based Musical Note Detection</title>
+<style>
+:root{color-scheme:dark;--bg:#101827;--card:#192638;--line:#3b4e65;--text:#f1f5f9;--muted:#bdcbd9;--green:#86efac;--orange:#ffb45d;--cyan:#67e8f9}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}main{max-width:960px;margin:auto;padding:24px 16px 40px}header{margin-bottom:18px}h1{font-size:clamp(24px,4vw,36px);line-height:1.2;margin:8px 0}h2{font-size:18px;margin:0 0 10px}p{margin:8px 0}.eyebrow{color:var(--cyan);font-size:13px;font-weight:700;letter-spacing:.08em}.muted,small{color:var(--muted)}.card{border:1px solid var(--line);background:var(--card);border-radius:14px;padding:20px;margin-bottom:14px}button{font:inherit;font-weight:700;background:var(--green);color:#102a1d;border:0;border-radius:9px;padding:12px 20px;cursor:pointer}button:disabled{opacity:.5;cursor:wait}button:focus-visible,a:focus-visible{outline:3px solid var(--cyan);outline-offset:4px}#status{min-height:24px}.note{font-size:54px;font-weight:750;color:var(--green);line-height:1.15}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:14px;margin-top:16px}.metric{font-size:19px;font-weight:650}.metric small{display:block;font-size:12px;font-weight:400}.chart{display:block;width:100%;height:auto}.chart text{fill:var(--muted);font:12px system-ui,sans-serif}.legend{display:flex;gap:15px;flex-wrap:wrap;font-size:13px}.orange{color:var(--orange)}.cyan{color:var(--cyan)}.green{color:var(--green)}a{color:var(--cyan)}footer{font-size:13px;color:var(--muted);margin-top:24px}[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<header><div class="eyebrow">EEE331 · DIGITAL SIGNAL PROCESSING</div><h1>DFT-Based Musical Note Detection</h1><p class="muted">Browser version of the Arduino module project · 32-key melodica (F3–C6)</p></header>
+<section class="card"><h2>Start measurement</h2><p>Allow microphone access, then play and hold one note while the system is listening.</p><button id="start">Start microphone</button><p id="status" role="status" aria-live="polite">Ready.</p><small>Audio is processed on your device. No recording is uploaded. The microphone stops after each measurement.</small></section>
+<div id="results" hidden>
+<section class="card"><h2>1 · Detected Note</h2><div class="note" id="note">—</div><p id="standard" class="muted"></p><div class="metrics"><div class="metric"><small>Measured frequency</small><span id="measured">—</span></div><div class="metric"><small>Reference frequency</small><span id="reference">—</span></div><div class="metric"><small>Frequency error</small><span id="error">—</span></div><div class="metric"><small>Maximum peak</small><span id="maximum">—</span></div></div></section>
+<section class="card"><h2>2 · DC-Centered Signal</h2><svg id="input" class="chart" viewBox="0 0 720 220" role="img" aria-label="DC-centered signal in the time domain"></svg></section>
+<section class="card"><h2>3 · FIR Filtered Signal</h2><svg id="filtered" class="chart" viewBox="0 0 720 220" role="img" aria-label="FIR filtered signal in the time domain"></svg></section>
+<section class="card"><h2>4 · DFT Spectrum</h2><div class="legend"><span class="orange">● Before FIR</span><span class="cyan">● After FIR</span><span class="green">● Selected peak</span></div><svg id="spectrum" class="chart" viewBox="0 0 720 220" role="img" aria-label="Before and after FIR magnitude spectra"></svg><p class="muted" id="peak_info"></p></section>
+</div>
+<section class="card"><h2>DSP parameters</h2><p>8,000 Hz sampling · 1,024 DFT samples · 7.8125 Hz bin spacing · 49-tap FIR · 2,200 Hz cutoff · Hann window · 10% relative peak threshold.</p><small>Single-note detection within the target range. Browser audio levels and microphone processing differ from the Arduino. All three graphs use the same selected audio frame.</small></section>
+<footer>Developed by Sümeyye Kaya · Electrical and Electronics Engineering · <a href="https://github.com/sumeyyekaya123/EEE331-Digital-Signal-Processing-Module-DFT-Based-Musical-Note-Detection-System">Arduino source codes on GitHub</a></footer>
+</main>
+<script>
+'use strict';
+// DSP parameters from 19_complete_system_test.ino
+const fs=8000,N=1024,M=49,filter_order=M-1,center_index=filter_order/2;
+const input_length=N+filter_order,num_bins=N/2+1,delta_f=fs/N,fc=2200,peak_ratio=0.10;
+const note_frequencies=[174.614,184.997,195.998,207.652,220,233.082,246.942,261.626,277.183,293.665,311.127,329.628,349.228,369.994,391.995,415.305,440,466.164,493.883,523.251,554.365,587.330,622.254,659.255,698.456,739.989,783.991,830.609,880,932.328,987.767,1046.502];
+const note_names=['F3','F#3','G3','G#3','A3','A#3','B3','C4','C#4','D4','D#4','E4','F4','F#4','G4','G#4','A4','A#4','B4','C5','C#5','D5','D#5','E5','F5','F#5','G5','G#5','A5','A#5','B5','C6'];
+const melodica_note_names=['F','F#','G','G#','A','A#','B','C1','C#1','D1','D#1','E1','F1','F#1','G1','G#1','A1','A#1','B1','C2','C#2','D2','D#2','E2','F2','F#2','G2','G#2','A2','A#2','B2','C3'];
+const solfege_names=['Fa3','Fa#3','Sol3','Sol#3','La3','La#3','Si3','Do4','Do#4','Re4','Re#4','Mi4','Fa4','Fa#4','Sol4','Sol#4','La4','La#4','Si4','Do5','Do#5','Re5','Re#5','Mi5','Fa5','Fa#5','Sol5','Sol#5','La5','La#5','Si5','Do6'];
+const min_frequency=(164.814+note_frequencies[0])/2,max_frequency=(note_frequencies[31]+1108.731)/2;
+// Browser microphone samples use a normalized scale, not 12-bit ADC counts.
+const sound_threshold=0.002; // Provisional browser RMS threshold
+const cos_table=Float64Array.from({length:N},(_,n)=>Math.cos(2*Math.PI*n/N));
+function design_fir_filter(){
+  const h=new Float64Array(M);let sum=0;const omega_c=2*Math.PI*fc/fs;
+  for(let n=0;n<M;n++){
+    const d=n-center_index;
+    const ideal=d===0?omega_c/Math.PI:Math.sin(omega_c*d)/(Math.PI*d);
+    h[n]=ideal*(0.54-0.46*Math.cos(2*Math.PI*n/filter_order));sum+=h[n];
+  }
+  for(let n=0;n<M;n++)h[n]/=sum;return h;
+}
+const h=design_fir_filter();
+function dc_removal(x){let mean=0;for(const v of x)mean+=v;mean/=x.length;return Float64Array.from(x,v=>v-mean);}
+function rms(x){let sum=0;for(let n=0;n<N;n++)sum+=x[n+center_index]**2;return Math.sqrt(sum/N);}
+function apply_fir_filter(x){const y=new Float64Array(N);for(let n=0;n<N;n++){let sum=0;for(let k=0;k<M;k++)sum+=h[k]*x[n+filter_order-k];y[n]=sum;}return y;}
+function calculate_spectrum(x){
+  const w=Float64Array.from(x,(v,n)=>v*(0.5-0.5*cos_table[n]));
+  const X=new Float64Array(num_bins);
+  for(let k=0;k<num_bins;k++){
+    let real_sum=0,imag_sum=0,index=0;
+    for(let n=0;n<N;n++){
+      let sin_index=index+3*N/4;if(sin_index>=N)sin_index-=N;
+      real_sum+=w[n]*cos_table[index];imag_sum-=w[n]*cos_table[sin_index];
+      index+=k;if(index>=N)index-=N;
+    }
+    X[k]=Math.sqrt(real_sum*real_sum+imag_sum*imag_sum);
+  }return X;
+}
+function select_frequency_peak(X){
+  let maximum_bin=1;for(let k=2;k<num_bins;k++)if(X[k]>X[maximum_bin])maximum_bin=k;
+  let selected_bin=-1;
+  if(X[maximum_bin]>0)for(let k=1;k<num_bins-1;k++){
+    const f=k*delta_f;
+    if(f>=min_frequency&&f<=max_frequency&&X[k]>X[k-1]&&X[k]>=X[k+1]&&X[k]>=peak_ratio*X[maximum_bin]){selected_bin=k;break;}
+  }return {maximum_bin,selected_bin};
+}
+function find_nearest_note(f){if(f<min_frequency||f>max_frequency)return -1;let best=0;for(let i=1;i<note_frequencies.length;i++)if(Math.abs(f-note_frequencies[i])<Math.abs(f-note_frequencies[best]))best=i;return best;}
+function process_signal(x){
+  const centered=dc_removal(x),level=rms(centered),before=centered.slice(center_index,center_index+N),filtered=apply_fir_filter(centered);
+  const X_before=calculate_spectrum(before),X_after=calculate_spectrum(filtered);
+  const {maximum_bin,selected_bin}=select_frequency_peak(X_after);
+  const detected_note=selected_bin<0?-1:find_nearest_note(selected_bin*delta_f);
+  return {before,filtered,X_before,X_after,maximum_bin,selected_bin,detected_note,level};
+}
+// Browser-only acquisition: capture 2 seconds at the actual audio context rate.
+// The browser resamples to 8 kHz before our manual DSP. Select the strongest
+// 134 ms frame using RMS. This acquisition step differs from the Arduino.
+async function capture_microphone(){
+  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Microphone access requires HTTPS and a supported browser.');
+  const Audio=window.AudioContext||window.webkitAudioContext;
+  if(!Audio)throw new Error('Web Audio is not supported in this browser.');
+  let context,stream,node,source,url,timeout;
+  try{
+    context=new Audio();await context.resume();
+    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
+    // Try AudioWorklet first; local HTML previews may block blob modules.
+    if(context.audioWorklet && location.protocol==='https:'){
+      try{
+        const worklet=`class Capture extends AudioWorkletProcessor{constructor(){super();this.samples=new Float32Array(Math.ceil(sampleRate*2));this.pos=0;}process(inputs){const input=inputs[0]&&inputs[0][0];if(input&&this.pos<this.samples.length){const count=Math.min(input.length,this.samples.length-this.pos);this.samples.set(input.subarray(0,count),this.pos);this.pos+=count;if(this.pos===this.samples.length){this.port.postMessage(this.samples,[this.samples.buffer]);return false;}}return true;}}registerProcessor('capture-audio',Capture);`;
+        url=URL.createObjectURL(new Blob([worklet],{type:'text/javascript'}));
+        await context.audioWorklet.addModule(url);
+        node=new AudioWorkletNode(context,'capture-audio',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
+      }catch(error){console.warn('AudioWorklet unavailable; using compatible capture.',error);node=null;}
+    }
+    // Compatibility fallback: only captures PCM samples, not DSP calculations.
+    if(!node){
+      if(!context.createScriptProcessor)throw new Error('Open the published HTTPS page in Chrome or Edge.');
+      node=context.createScriptProcessor(4096,1,1);
+    }
+    source=context.createMediaStreamSource(stream);
+    const recorded=new Promise((resolve,reject)=>{
+      if(node.port){
+        node.port.onmessage=e=>resolve(e.data);
+        node.onprocessorerror=()=>reject(new Error('Microphone processing failed.'));
+      }else{
+        const samples=new Float32Array(Math.ceil(context.sampleRate*2));
+        let pos=0;
+        node.onaudioprocess=e=>{
+          // Keep the output silent to avoid microphone feedback.
+          e.outputBuffer.getChannelData(0).fill(0);
+          if(pos>=samples.length)return;
+          const input=e.inputBuffer.getChannelData(0);
+          const count=Math.min(input.length,samples.length-pos);
+          samples.set(input.subarray(0,count),pos);pos+=count;
+          if(pos===samples.length)resolve(samples);
+        };
+      }
+      timeout=setTimeout(()=>reject(new Error('No audio received. Please try again.')),10000);
+    });
+    document.getElementById('status').textContent='Listening... Play and hold one note now.';
+    source.connect(node);node.connect(context.destination);
+    // Attach a rejection handler before awaiting resume.
+    recorded.catch(()=>{});
+    await context.resume();
+    const samples=await recorded;clearTimeout(timeout);
+    stream.getTracks().forEach(t=>t.stop());
+    source.disconnect();node.disconnect();source=null;node=null;
+    document.getElementById('status').textContent='Processing signal...';
+    if(context.sampleRate===fs)return samples;
+    const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+    if(!Offline)throw new Error('Audio resampling is not supported in this browser.');
+    const offline=new Offline(1,Math.floor(samples.length*fs/context.sampleRate),fs);
+    const buffer=offline.createBuffer(1,samples.length,context.sampleRate);buffer.copyToChannel(samples,0);
+    const input=offline.createBufferSource();input.buffer=buffer;input.connect(offline.destination);input.start();
+    return (await offline.startRendering()).getChannelData(0);
+  }finally{
+    clearTimeout(timeout);if(stream)stream.getTracks().forEach(t=>t.stop());if(source)source.disconnect();if(node){node.onaudioprocess=null;node.disconnect();}if(url)URL.revokeObjectURL(url);if(context&&context.state!=='closed')await context.close().catch(()=>{});
+  }
+}
+function select_frame(samples){let best=null,best_rms=-1;for(let start=0;start+input_length<=samples.length;start+=N/4){const frame=samples.slice(start,start+input_length);const level=rms(dc_removal(frame));if(level>best_rms){best_rms=level;best=frame;}}return best;}
+// Graphs: shared scales, delay-aligned time-domain data, same Hann window for both spectra.
+const $=id=>document.getElementById(id);
+const svg_ns='http://www.w3.org/2000/svg';
+function draw_chart(id,series,xmax,ymin,ymax,xlabel,ylabel,marker){
+  const svg=$(id);svg.replaceChildren();const l=73,r=701,t=27,b=177;
+  const px=x=>l+(r-l)*x/xmax,py=y=>b-(b-t)*(y-ymin)/(ymax-ymin);
+  function el(tag,attrs,text){const e=document.createElementNS(svg_ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;svg.append(e);return e;}
+  for(let i=0;i<=4;i++){const x=xmax*i/4;el('line',{x1:px(x),x2:px(x),y1:t,y2:b,stroke:'#3b4e65'});el('text',{x:px(x),y:195,'text-anchor':'middle'},String(x));}
+  for(let i=0;i<=2;i++){const y=ymin+(ymax-ymin)*i/2;el('line',{x1:l,x2:r,y1:py(y),y2:py(y),stroke:'#3b4e65'});el('text',{x:l-8,y:py(y)+4,'text-anchor':'end'},Number(y.toPrecision(3)).toString());}
+  el('text',{x:l,y:15},ylabel);el('text',{x:(l+r)/2,y:215,'text-anchor':'middle'},xlabel);
+  for(const s of series){const points=Array.from(s.values,(v,i)=>`${px(i*s.step).toFixed(2)},${py(v).toFixed(2)}`).join(' ');el('polyline',{points,fill:'none',stroke:s.color,'stroke-width':1.6,'stroke-linejoin':'round'});}
+  if(marker)el('circle',{cx:px(marker.x),cy:py(marker.y),r:4.5,fill:'#86efac',stroke:'#101827','stroke-width':1});
+}
+function show_results(result){
+  const {before,filtered,X_before,X_after,maximum_bin,selected_bin,detected_note}=result;
+  $('results').hidden=false;
+  $('note').textContent=detected_note>=0?melodica_note_names[detected_note]:'No valid note';
+  $('standard').textContent=detected_note>=0?note_names[detected_note]+' / '+solfege_names[detected_note]:'';
+  const f=selected_bin*delta_f,ref=note_frequencies[detected_note];
+  $('measured').textContent=detected_note>=0?f.toFixed(3)+' Hz':'—';$('reference').textContent=detected_note>=0?ref.toFixed(3)+' Hz':'—';$('error').textContent=detected_note>=0?(f-ref>=0?'+':'')+(f-ref).toFixed(3)+' Hz':'—';$('maximum').textContent=(maximum_bin*delta_f).toFixed(3)+' Hz';
+  const a=before.slice(0,257),b=filtered.slice(0,257);const scale=Math.max(0.000001,...a.map(Math.abs),...b.map(Math.abs));
+  draw_chart('input',[{values:a,step:1000/fs,color:'#ffb45d'}],32,-scale,scale,'Time (ms)','Amplitude (normalized)');
+  draw_chart('filtered',[{values:b,step:1000/fs,color:'#67e8f9'}],32,-scale,scale,'Time (ms)','Amplitude (normalized)');
+  const max=Math.max(0.000001,...X_before,...X_after);
+  draw_chart('spectrum',[{values:X_before,step:delta_f,color:'#ffb45d'},{values:X_after,step:delta_f,color:'#67e8f9'}],fs/2,0,max,'Frequency (Hz)','DFT magnitude',selected_bin>=0?{x:f,y:X_after[selected_bin]}:null);
+  $('peak_info').textContent=selected_bin>=0?'Selected peak: '+f.toFixed(3)+' Hz · '+(100*X_after[selected_bin]/X_after[maximum_bin]).toFixed(1)+'% of the maximum magnitude.':'No peak meets the selection conditions.';
+}
+async function start_measurement(){
+  $('start').disabled=true;$('results').hidden=true;$('status').textContent='Allow microphone access...';
+  try{const samples=await capture_microphone();const frame=select_frame(samples);if(!frame||rms(dc_removal(frame))<sound_threshold){$('status').textContent='No sound detected. Play a note and try again.';return;}const result=process_signal(frame);show_results(result);$('status').textContent=result.detected_note>=0?'Measurement complete.':'No valid note found. Try a single melodica note.';}
+  catch(error){$('status').textContent=error.name==='NotAllowedError'?'Microphone permission was not granted. Allow access and try again.':error.message;}
+  finally{$('start').disabled=false;}
+}
+$('start').addEventListener('click',start_measurement);
+</script>
+</body></html>
